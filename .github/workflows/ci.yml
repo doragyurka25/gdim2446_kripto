@@ -2,9 +2,9 @@ name: CI Cipher Module Tests
 
 on:
   push:
-    branches: ["main", "master", "lab2"]
+    branches: ["main", "master", "lab2", "lab3"]
   pull_request:
-    branches: ["main", "master", "lab2"]
+    branches: ["main", "master", "lab2", "lab3"]
 
 jobs:
   test:
@@ -22,7 +22,7 @@ jobs:
       - name: Függőségek telepítése
         run: |
           python -m pip install --upgrade pip
-          pip install pytest cryptography
+          pip install pytest cryptography flask requests
 
       # ITT A LÉNYEG: A lab2 mappába lépünk, ha ott vannak a fájlok
       - name: Tesztek és főprogram futtatása a lab2 mappában
@@ -31,3 +31,21 @@ jobs:
           head -c 1048576 /dev/urandom > test.jpg
           pytest -v test_cipher.py
           python tombtitkositok.py
+
+      - name: Lab3 tesztek
+        run: |
+          pytest -v lab2/lab3
+
+      - name: Render deploy indítása sikeres tesztek után
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/lab3')
+        env:
+          RENDER_HOOK_KS: ${{ secrets.RENDER_HOOK_KS }}
+          RENDER_HOOK_CLI1: ${{ secrets.RENDER_HOOK_CLI1 }}
+          RENDER_HOOK_CLI2: ${{ secrets.RENDER_HOOK_CLI2 }}
+          RENDER_HOOK_PROXY: ${{ secrets.RENDER_HOOK_PROXY }}
+        run: |
+          for hook in "$RENDER_HOOK_KS" "$RENDER_HOOK_CLI1" "$RENDER_HOOK_CLI2" "$RENDER_HOOK_PROXY"; do
+            if [ -n "$hook" ]; then
+              curl -fsS -X POST "$hook"
+            fi
+          done
