@@ -9,7 +9,6 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-import shared
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from flask import Flask, Response, jsonify, request
@@ -18,12 +17,16 @@ PROXY_ID = os.getenv("PROXY_ID", "attacker-proxy")
 PUBLIC_URL = os.getenv("PUBLIC_URL", "")
 CONTROL_TOKEN = os.getenv("CONTROL_TOKEN", "")
 
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 LAB2_DIR = ROOT_DIR / "lab2"
 
 if str(LAB2_DIR) not in sys.path:
     sys.path.insert(0, str(LAB2_DIR))
-
+import shared
 from tombtitkositok import (  # noqa: E402
     decrypt_AES,
     decrypt_CBC,
