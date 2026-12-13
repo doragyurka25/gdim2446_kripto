@@ -136,7 +136,7 @@ class ClientClass():
         self.algorithms = (
             parse_algorithms_list(algorithms)
             if algorithms is not None
-            else parse_algorithms_list(ALGORITHMS)
+            else parse_algorithms_list(DEFAULT_ALGORITHMS)
         )
 
     #idobelyeggel stb letrehozom a logot
@@ -754,7 +754,7 @@ class ClientClass():
             if "algorithms" in body and body.get("algorithms") is not None:
                 new_algs = parse_algorithms_list(body.get("algorithms"))
             else:
-                new_algs = parse_algorithms_list(ALGORITHMS)
+                new_algs = parse_algorithms_list(DEFAULT_ALGORITHMS)
         except Exception as exc:
             return jsonify({"error": str(exc)}), 400
 
