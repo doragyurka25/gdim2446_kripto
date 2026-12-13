@@ -19,7 +19,6 @@ CLIENT_ID = os.getenv("CLIENT_ID","")
 PUBLIC_URL = os.getenv("PUBLIC_URL","")
 KEYSERVER_URL = os.getenv("KEYSERVER_URL","")
 CONTROL_TOKEN = os.getenv("CONTROL_TOKEN","")
-ALGORITHMS = os.getenv("ALGORITHMS","")
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 LAB2_DIR = ROOT_DIR / "lab2"
