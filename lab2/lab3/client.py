@@ -1102,6 +1102,7 @@ UI_HTML = """<!doctype html>
             const text = item.plaintext || item.text || item.message || item.msg || raw;
 
             const isTransfer =
+            item.kind === "tranfser" ||
             item.type === "transfer" ||
             raw.toUpperCase().includes("UTALAS") ||
             (typeof item === "object" && item !== null && item.transfer);
@@ -1135,7 +1136,7 @@ UI_HTML = """<!doctype html>
             return;
         }
         try {
-            const data = await apiFetch("/log");
+            const data = await apiFetch("/ui/log");
             authStatus.textContent = "Hitelesítve";
             renderEntries(data);
         } catch (e) {
@@ -1157,6 +1158,11 @@ def ui_index():
         # ha szigorúbban akarod, itt is ellenőrizheted a _check_ui_token()-t.
         return Response(UI_HTML, mimetype="text/html")
 
+@app.get("/ui/log")
+def ui_log():
+        if not cc._check_ui_token():
+            return jsonify({"error": "unauthorized"}), 401
+        return jsonify({"entries": cc.get_ui_parsed_logs()}), 200
 
 @app.post("/ui/send")
 def ui_send():
@@ -1217,4 +1223,4 @@ if cc.client_id and cc.client_url and cc.keyserver_url:
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5001"))
-    app.run(host="0.0.0.0", port=port)
+    app.run(host="0.0.0.0", port=port, threaded=True)
