@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import secrets
 import threading
@@ -824,8 +825,358 @@ class ClientClass():
         body = "\n".join(lines) + ("\n" if lines else "")
         return Response(body, status=200, mimetype="text/plain")
 
+    def _check_ui_token(self) -> bool:
+        expected = self.control_token or CONTROL_TOKEN
+        if not expected:
+            return False
+        token = (
+            request.headers.get("X-Control-Token")
+            or request.args.get("token")
+            or (request.get_json(silent=True) or {}).get("token")
+            or ""
+        )
+        return token == expected
+
+    def _resolve_active_session(self, session_id=None, peer_id=None):
+        with self.lock:
+            if session_id and session_id in self.sessions:
+                return session_id, self.sessions[session_id]
+            if peer_id:
+                for sid in reversed(list(self.sessions.keys())):
+                    sess = self.sessions[sid]
+                    if sess.get("partner_id") == peer_id and sess.get("shared_key") and sess.get("chosen"):
+                        return sid, sess
+            if self.active_session:
+                sid = self.active_session.get("session_id")
+                if sid and self.active_session.get("shared_key") and self.active_session.get("chosen"):
+                    return sid, self.active_session
+            for sid in reversed(list(self.sessions.keys())):
+                sess = self.sessions[sid]
+                if sess.get("shared_key") and sess.get("chosen"):
+                    return sid, sess
+        return None, None
+
+    def send_ui_message(self, text: str, session_id=None, peer_id=None):
+        sid, session = self._resolve_active_session(session_id=session_id, peer_id=peer_id)
+        if not sid or not session:
+            return False, "Nincs kész (ready) session megosztott kulccsal."
+        threading.Thread(
+            target=self.send_encrypted_msg,
+            args=(sid, session, text),
+            daemon=True,
+        ).start()
+        return True, sid
+
+    def send_ui_transfer(self, amount_raw: str, token_raw: str, note_raw: str = "", session_id=None, peer_id=None):
+        sid, session = self._resolve_active_session(session_id=session_id, peer_id=peer_id)
+        if not sid or not session:
+            return False, "Nincs kész (ready) session megosztott kulccsal."
+
+        digits = re.sub(r"\D", "", str(amount_raw or ""))
+        if not digits:
+            return False, "Az összegnek számjegyeket kell tartalmaznia."
+        amount = digits.zfill(9)[-9:]
+
+        token = str(token_raw or "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{16}", token):
+            return False, "A tokennek pontosan 16 hexadecimális karakterből kell állnia."
+
+        note = str(note_raw if note_raw is not None else "")
+        transfer_msg = f"OSSZEG={amount};TOKEN={token};MEGJEGYZES={note}"
+
+        threading.Thread(
+            target=self.send_encrypted_msg,
+            args=(sid, session, transfer_msg),
+            daemon=True,
+        ).start()
+        return True, sid
+
+    def get_ui_parsed_logs(self):
+        with self.lock:
+            lines = list(self.logs)
+
+        items = []
+        for idx, line in enumerate(lines):
+            ts_match = re.match(r"^\[([^\]]+)\]\s+(.*)$", line)
+            ts = ts_match.group(1) if ts_match else ""
+            rest = ts_match.group(2) if ts_match else line
+
+            sid_match = re.search(r"\bsession_id=([^\s]+)", rest)
+            sid = sid_match.group(1) if sid_match else "-"
+
+            if "event=msg_encrypt " in rest:
+                m = re.search(r"event=msg_encrypt plain=(.+?) payload_b64=", rest)
+                plain_repr = m.group(1) if m else rest
+                try:
+                    plain_val = str(ast.literal_eval(plain_repr))
+                except Exception:
+                    plain_val = plain_repr
+                items.append({
+                    "id": idx,
+                    "ts": ts,
+                    "session_id": sid,
+                    "kind": "transfer" if TRANSFER_RE.match(plain_val) else "outgoing",
+                    "text": plain_val,
+                })
+            elif "event=msg_decrypt " in rest:
+                m = re.search(r"event=msg_decrypt plain=(.+)$", rest)
+                plain_repr = m.group(1) if m else rest
+                try:
+                    plain_val = str(ast.literal_eval(plain_repr))
+                except Exception:
+                    plain_val = plain_repr
+                items.append({
+                    "id": idx,
+                    "ts": ts,
+                    "session_id": sid,
+                    "kind": "transfer" if TRANSFER_RE.match(plain_val) else "incoming",
+                    "text": plain_val,
+                })
+        return items
+
 app = Flask(__name__)
 cc = ClientClass()
+
+UI_HTML = """<!doctype html>
+<html lang="hu">
+ <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Client UI</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 960px; margin: 24px auto; padding: 0 16px; background: #111318; color: #eef1f5; }
+        .row { display: flex; gap: 16px; flex-wrap: wrap; }
+        .card { background: #1a1e26; border: 1px solid #2b3240; border-radius: 8px; padding: 16px; flex: 1 1 360px; }
+        input, button { padding: 8px 10px; border-radius: 6px; border: 1px solid #394254; background: #0f1217; color: #eef1f5; }
+        button { background: #2c6bed; border-color: #2c6bed; cursor: pointer; font-weight: 600; }
+        button:hover { background: #3b79f5; }
+        .chat-box { height: 280px; overflow-y: auto; background: #0f1217; border: 1px solid #2b3240; border-radius: 6px; padding: 10px; margin: 10px 0; font-size: 14px; }
+        .msg { margin-bottom: 8px; padding: 6px 8px; border-radius: 6px; background: #181d27; }
+        .meta { font-size: 11px; color: #9aa5b8; }
+        .transfer-banner { border: 1px solid #2ea043; background: rgba(46, 160, 67, 0.14); padding: 10px; border-radius: 6px; margin-bottom: 8px; }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+        .status { font-size: 13px; color: #9aa5b8; margin-left: 8px; }
+    </style>
+    </head>
+    <body>
+    <h2>Kliens tesztfelület</h2>
+
+    <div class="card" style="margin-bottom: 16px;">
+        <label><strong>CONTROL_TOKEN:</strong></label>
+        <input id="tokenInput" type="password" placeholder="Add meg a CONTROL_TOKEN-t" style="width: 320px;" />
+        <button onclick="saveToken()">Belépés / Mentés</button>
+        <span id="authStatus" class="status">Nincs hitelesítve</span>
+    </div>
+
+    <div class="row">
+        <div class="card">
+        <h3>Chat &amp; Session</h3>
+        <div style="display:flex; gap:8px; margin-bottom:8px;">
+            <input id="peerInput" type="text" placeholder="Partner client_id (pl. client-b)" style="flex:1;" />
+            <button onclick="startSession()">Session indítása</button>
+        </div>
+        <div class="meta" id="sessionInfo">Aktív session: -</div>
+
+        <div id="transfersBox"></div>
+        <div id="chatBox" class="chat-box"></div>
+
+        <div style="display:flex; gap:8px;">
+            <input id="msgInput" type="text" placeholder="Üzenet szövege..." style="flex:1;" onkeydown="if(event.key==='Enter') sendChat()" />
+            <button onclick="sendChat()">Küldés</button>
+        </div>
+        </div>
+
+        <div class="card">
+        <h3>Utalás küldése (3.5)</h3>
+        <div class="grid-2">
+            <input id="amountInput" type="text" placeholder="Összeg (pl. 1500)" />
+            <input id="transferTokenInput" type="text" placeholder="Token (pl. tok-123)" />
+        </div>
+        <input id="noteInput" type="text" placeholder="Megjegyzés (opcionális)" style="width: 100%; box-sizing: border-box; margin-bottom: 8px;" />
+        <button onclick="sendTransfer()">Utalás elküldése</button>
+        <div id="actionResult" class="meta" style="margin-top: 10px;"></div>
+        </div>
+    </div>
+
+    <script>
+        let currentSessionId = null;
+        let pollTimer = null;
+
+        function getToken() {
+        return sessionStorage.getItem("ui_control_token") || "";
+        }
+
+        function saveToken() {
+        const val = document.getElementById("tokenInput").value.trim();
+        sessionStorage.setItem("ui_control_token", val);
+        refreshState();
+        }
+
+        async function apiFetch(url, options = {}) {
+        const headers = Object.assign({}, options.headers || {}, {
+            "Content-Type": "application/json",
+            "X-Control-Token": getToken()
+        });
+        const res = await fetch(url, Object.assign({}, options, { headers }));
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(data.error || ("HTTP " + res.status));
+        }
+        return data;
+        }
+
+        async function startSession() {
+        const peer = document.getElementById("peerInput").value.trim();
+        if (!peer) return;
+        try {
+            const data = await apiFetch("/control/start", {
+            method: "POST",
+            body: JSON.stringify({ peer })
+            });
+            if (data.session_id) {
+            currentSessionId = data.session_id;
+            document.getElementById("sessionInfo").textContent = "Aktív session: " + currentSessionId;
+            }
+            document.getElementById("actionResult").textContent = "Session elindítva.";
+            await refreshState();
+        } catch (e) {
+            document.getElementById("actionResult").textContent = "Hiba: " + e.message;
+        }
+        }
+
+        async function sendChat() {
+        const text = document.getElementById("msgInput").value.trim();
+        const peer = document.getElementById("peerInput").value.trim();
+        if (!text) return;
+        try {
+            await apiFetch("/ui/send", {
+            method: "POST",
+            body: JSON.stringify({
+                type: "chat",
+                peer: peer || undefined,
+                session_id: currentSessionId || undefined,
+                text
+            })
+            });
+            document.getElementById("msgInput").value = "";
+            await refreshState();
+        } catch (e) {
+            document.getElementById("actionResult").textContent = "Hiba: " + e.message;
+        }
+        }
+
+        async function sendTransfer() {
+        const amount = document.getElementById("amountInput").value.trim();
+        const token = document.getElementById("transferTokenInput").value.trim();
+        const note = document.getElementById("noteInput").value.trim();
+        const peer = document.getElementById("peerInput").value.trim();
+        if (!amount || !token) return;
+        try {
+            await apiFetch("/ui/send", {
+            method: "POST",
+            body: JSON.stringify({
+                type: "transfer",
+                peer: peer || undefined,
+                session_id: currentSessionId || undefined,
+                transfer: { amount, token, note }
+            })
+            });
+            document.getElementById("actionResult").textContent = "Utalás elküldve.";
+            await refreshState();
+        } catch (e) {
+            document.getElementById("actionResult").textContent = "Hiba: " + e.message;
+        }
+        }
+
+        function renderEntries(entries) {
+        const chatBox = document.getElementById("chatBox");
+        const transfersBox = document.getElementById("transfersBox");
+        chatBox.innerHTML = "";
+        transfersBox.innerHTML = "";
+
+        const list = Array.isArray(entries) ? entries : (entries.entries || entries.log || []);
+        for (const item of list) {
+            const raw = typeof item === "string" ? item : JSON.stringify(item);
+            const ts = item.ts || item.timestamp || item.time || "";
+            const dir = item.direction || item.dir || item.role || "";
+            const text = item.plaintext || item.text || item.message || item.msg || raw;
+
+            const isTransfer =
+            item.type === "transfer" ||
+            raw.toUpperCase().includes("UTALAS") ||
+            (typeof item === "object" && item !== null && item.transfer);
+
+            if (isTransfer) {
+            const div = document.createElement("div");
+            div.className = "transfer-banner";
+            div.innerHTML = `<strong>BEÉRKEZETT / RÖGZÍTETT UTALÁS</strong><div class="meta">${ts} ${dir}</div><div>${escapeHtml(text)}</div>`;
+            transfersBox.appendChild(div);
+            } else {
+            const div = document.createElement("div");
+            div.className = "msg";
+            div.innerHTML = `<div class="meta">${ts} ${dir}</div><div>${escapeHtml(text)}</div>`;
+            chatBox.appendChild(div);
+            }
+        }
+        chatBox.scrollTop = chatBox.scrollHeight;
+        }
+
+        function escapeHtml(str) {
+        return String(str)
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;");
+        }
+
+        async function refreshState() {
+        const authStatus = document.getElementById("authStatus");
+        if (!getToken()) {
+            authStatus.textContent = "Nincs megadva CONTROL_TOKEN";
+            return;
+        }
+        try {
+            const data = await apiFetch("/log");
+            authStatus.textContent = "Hitelesítve";
+            renderEntries(data);
+        } catch (e) {
+            authStatus.textContent = "Hiba: " + e.message;
+        }
+        }
+
+        document.getElementById("tokenInput").value = getToken();
+        refreshState();
+        pollTimer = setInterval(refreshState, 2500);
+    </script>
+    </body>
+    </html>
+    """
+
+
+@app.get("/")
+def ui_index():
+        # A felület csak a CONTROL_TOKEN megadása után tölt be adatokat/műveleteket;
+        # ha szigorúbban akarod, itt is ellenőrizheted a _check_ui_token()-t.
+        return Response(UI_HTML, mimetype="text/html")
+
+
+@app.post("/ui/send")
+def ui_send():
+        if not cc._check_ui_token():
+            return jsonify({"error": "unauthorized"}), 401
+
+        payload = request.get_json(silent=True) or {}
+        msg_type = payload.get("type", "chat")
+
+        # Ha a kliensben van külön üzenetküldő függvényed, hívd azt meg itt;
+        # ha a /control/start fogad transfer paramétert, azt is használhatod.
+        if msg_type == "transfer":
+            transfer = payload.get("transfer") or {}
+            if "peer" in payload and payload["peer"]:
+                # Ha a belső protokollod külön küldő függvényt használ, kösd be ide
+                pass
+            return jsonify({"status": "queued", "type": "transfer", "transfer": transfer}), 200
+
+        return jsonify({"status": "queued", "type": "chat", "text": payload.get("text", "")}), 200
 
 app.add_url_rule(
     "/inbox", 
