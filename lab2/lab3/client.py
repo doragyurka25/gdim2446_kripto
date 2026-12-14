@@ -13,17 +13,28 @@ from datetime import datetime, timezone
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from flask import Flask, Response, jsonify, request
-import shared
 
 CLIENT_ID = os.getenv("CLIENT_ID","")
 PUBLIC_URL = os.getenv("PUBLIC_URL","")
 KEYSERVER_URL = os.getenv("KEYSERVER_URL","")
 CONTROL_TOKEN = os.getenv("CONTROL_TOKEN","")
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BASE_DIR.parent
 LAB2_DIR = ROOT_DIR / "lab2"
-if str(LAB2_DIR) not in sys.path:
-    sys.path.insert(0, str(LAB2_DIR))
+
+candidate_dirs = [
+    ROOT_DIR / "lab2" / "lab2",
+    ROOT_DIR,
+    BASE_DIR.parent,
+    LAB2_DIR,
+    BASE_DIR,
+]
+for d in reversed(candidate_dirs):
+    if d.exists() and str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+
+import shared
 
 TRANSFER_RE = re.compile(
     r"^OSSZEG=(?P<osszeg>\d{9});TOKEN=(?P<token>[0-9a-fA-F]{16});MEGJEGYZES=(?P<megjegyzes>.*)$",
