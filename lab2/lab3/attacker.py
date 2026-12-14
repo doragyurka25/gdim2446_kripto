@@ -9,9 +9,9 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from flask import Flask, Response, jsonify, request
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from flask import Flask, Response, jsonify, request
 
 PROXY_ID = os.getenv("PROXY_ID", "attacker-proxy")
 PUBLIC_URL = os.getenv("PUBLIC_URL", "")
