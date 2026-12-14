@@ -1151,7 +1151,6 @@ UI_HTML = """<!doctype html>
     </html>
     """
 
-
 @app.get("/")
 def ui_index():
         # A felület csak a CONTROL_TOKEN megadása után tölt be adatokat/műveleteket;
@@ -1166,17 +1165,27 @@ def ui_send():
 
         payload = request.get_json(silent=True) or {}
         msg_type = payload.get("type", "chat")
+        peer = payload.get("peer") or None
+        session_id = payload.get("session_id") or None
 
-        # Ha a kliensben van külön üzenetküldő függvényed, hívd azt meg itt;
-        # ha a /control/start fogad transfer paramétert, azt is használhatod.
         if msg_type == "transfer":
             transfer = payload.get("transfer") or {}
-            if "peer" in payload and payload["peer"]:
-                # Ha a belső protokollod külön küldő függvényt használ, kösd be ide
-                pass
-            return jsonify({"status": "queued", "type": "transfer", "transfer": transfer}), 200
+            ok, result = cc.send_ui_transfer(
+                transfer.get("amount", ""),
+                transfer.get("token", ""),
+                transfer.get("note", ""),
+                session_id=session_id,
+                peer_id=peer,
+            )
+            if not ok:
+                return jsonify({"error": result}), 400
+            return jsonify({"status": "queued", "type": "transfer", "session_id": result}), 200
 
-        return jsonify({"status": "queued", "type": "chat", "text": payload.get("text", "")}), 200
+        text = payload.get("text", "")
+        ok, result = cc.send_ui_message(text, session_id=session_id, peer_id=peer)
+        if not ok:
+            return jsonify({"error": result}), 400
+        return jsonify({"status": "queued", "type": "chat", "session_id": result}), 200
 
 app.add_url_rule(
     "/inbox", 
